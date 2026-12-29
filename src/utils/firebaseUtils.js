@@ -11,12 +11,12 @@ export const getUidRef = (uid, db) => {
 };
 
 /**
- * Generate email key for Firebase (replace dots with commas).
+ * Normalize an email key for Firebase Realtime Database.
  * @param {string} email - The user's email.
  * @returns {string} Firebase-compatible email key.
  */
 export const getEmailKey = (email) => {
-  return email.replace(/\./g, ",");
+  return email.trim().toLowerCase().replace(/\./g, ",");
 };
 
 /**
