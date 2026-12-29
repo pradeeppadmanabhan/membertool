@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext } from "react";
+import React, { useState, useEffect, useContext, useRef } from "react";
 import { database, storage } from "../firebase";
 import { ref, update } from "firebase/database";
 import PrintApplication from "../utils/PrintApplication";
@@ -25,9 +25,18 @@ import { prepareEmailData } from "./EmailUtils";
 import sendEmail from "./SendEmail";
 import { formatDate } from "./DateUtils";
 import { isValidPhoneNumber } from "react-phone-number-input";
+import {
+  hasProfileFieldValue,
+  PROFILE_COMPLETION_FIELDS,
+} from "./profileCompletion";
 
 const UserProfile = ({ memberID }) => {
-  const { isAdmin, generateMemberID } = useContext(AuthContext);
+  const {
+    isAdmin,
+    generateMemberID,
+    showProfileCompletionPrompt,
+    dismissProfileCompletionPrompt,
+  } = useContext(AuthContext);
 
   const [formData, setFormData] = useState({});
   const [isEditing, setIsEditing] = useState(false);
@@ -36,6 +45,7 @@ const UserProfile = ({ memberID }) => {
   const [selectedImage, setSelectedImage] = useState(null);
   const [selectedSignature, setSelectedSignature] = useState(null);
   const [errors, setErrors] = useState({}); // State to hold validation errors
+  const profileContainerRef = useRef(null);
   const navigate = useNavigate();
   const [newPayment, setNewPayment] = useState({
     amount: ANNUAL_MEMBERSHIP_FEE, // Default to Annual Membership Fee
@@ -353,6 +363,10 @@ const UserProfile = ({ memberID }) => {
         ...formData,
         imageURL: updatedImageUrl,
         signatureURL: updatedSignatureUrl,
+        ...(formData.currentMembershipType === "Honorary" &&
+        formData.applicationStatus === "Profile Incomplete"
+          ? { applicationStatus: "Profile Complete" }
+          : {}),
       };
 
       // Filter out undefined values to prevent Firebase update errors
@@ -381,10 +395,35 @@ const UserProfile = ({ memberID }) => {
   };
 
   const isLifeMember = formData.currentMembershipType === "Life";
+  const isHonoraryMember = formData.currentMembershipType === "Honorary";
+
+  const closeProfileCompletionPrompt = () =>
+    dismissProfileCompletionPrompt();
+
+  const startProfileCompletion = () => {
+    dismissProfileCompletionPrompt();
+    setIsEditing(true);
+    setStatusMessage("");
+    const firstIncompleteField = PROFILE_COMPLETION_FIELDS.find(
+      (field) => !hasProfileFieldValue(formData[field]),
+    );
+    window.setTimeout(() => {
+      const fieldRow = firstIncompleteField
+        ? profileContainerRef.current?.querySelector(
+            `[data-profile-field="${firstIncompleteField}"]`,
+          )
+        : null;
+      fieldRow?.scrollIntoView?.({
+        behavior: "smooth",
+        block: "center",
+      });
+      fieldRow?.querySelector("input, textarea, select")?.focus?.();
+    }, 0);
+  };
 
   // Check if renewal is due
   const isRenewalDue =
-    !isLifeMember &&
+    formData.currentMembershipType === "Annual" &&
     formData.renewalDueOn &&
     !isNaN(new Date(formData.renewalDueOn).getTime()) &&
     new Date(formData.renewalDueOn) <= new Date();
@@ -582,7 +621,8 @@ const UserProfile = ({ memberID }) => {
     }));
   };
 
-  const canUpgradeToLife = !isLifeMember && formData.isUpgradeAllowed;
+  const canUpgradeToLife =
+    formData.currentMembershipType === "Annual" && formData.isUpgradeAllowed;
 
   const handlePrintApplication = () => {
     if (formData) {
@@ -591,7 +631,43 @@ const UserProfile = ({ memberID }) => {
   };
 
   return (
-    <div className="profile-container">
+    <div className="profile-container" ref={profileContainerRef}>
+      {showProfileCompletionPrompt && (
+        <div className="modal-backdrop">
+          <section
+            className="modal-content-custom profile-completion-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="profile-completion-title"
+          >
+            <header className="modal-header-custom">
+              <h2 id="profile-completion-title">Please complete your profile</h2>
+            </header>
+            <div className="modal-body-custom">
+              <p>
+                Please add your mobile number and blood group, along with your
+                emergency contact&apos;s name, phone number, and relationship.
+                Keeping these details current helps KMA reach you and someone
+                close to you if needed.
+              </p>
+            </div>
+            <footer className="modal-footer-custom">
+              <button
+                className="btn-close-modal"
+                onClick={closeProfileCompletionPrompt}
+              >
+                I&apos;ll do this later
+              </button>
+              <button
+                className="btn-export"
+                onClick={startProfileCompletion}
+              >
+                Complete my profile
+              </button>
+            </footer>
+          </section>
+        </div>
+      )}
       <h2 className="profile-heading">Welcome, {formData.memberName}!</h2>
 
       {isEditing ? (
@@ -615,7 +691,7 @@ const UserProfile = ({ memberID }) => {
             </td>
             <td>{formData.email}</td>
           </tr>
-          <tr>
+          <tr data-profile-field="mobile">
             <td>
               <strong>Mobile:</strong>
             </td>
@@ -724,7 +800,7 @@ const UserProfile = ({ memberID }) => {
               )}
             </td>
           </tr>
-          <tr>
+          <tr data-profile-field="bloodGroup">
             <td>
               <strong>Blood Group:</strong>
             </td>
@@ -1017,7 +1093,7 @@ const UserProfile = ({ memberID }) => {
 
       <table className="profile-table">
         <tbody>
-          <tr>
+          <tr data-profile-field="emergencyContactName">
             <td className="field-name">
               <strong>Emergency Contact Name:</strong>
             </td>
@@ -1040,7 +1116,7 @@ const UserProfile = ({ memberID }) => {
               )}
             </td>
           </tr>
-          <tr>
+          <tr data-profile-field="emergencyContactPhone">
             <td className="field-name">
               <strong>Emergency Contact Phone:</strong>
             </td>
@@ -1060,7 +1136,7 @@ const UserProfile = ({ memberID }) => {
               )}
             </td>
           </tr>
-          <tr>
+          <tr data-profile-field="emergencyContactRelationship">
             <td className="field-name">
               <strong>Emergency Contact Email:</strong>
             </td>
@@ -1180,9 +1256,16 @@ const UserProfile = ({ memberID }) => {
         <button onClick={handlePrintApplication}>Download Application</button>
       </div>
 
-      <h3 className="profile-heading">Payment History</h3>
+      <h3 className="profile-heading">
+        {isHonoraryMember ? "Membership Fees" : "Payment History"}
+      </h3>
 
-      {formData.payments && formData.payments.length > 0 ? (
+      {isHonoraryMember ? (
+        <p>
+          With your honorary membership, you never have to worry about KMA
+          membership fees.
+        </p>
+      ) : formData.payments && formData.payments.length > 0 ? (
         <table className="profile-table">
           <thead>
             <tr>
@@ -1221,7 +1304,7 @@ const UserProfile = ({ memberID }) => {
       )}
 
       {/* Admin Add Payment Section */}
-      {isAdmin && (
+      {isAdmin && !isHonoraryMember && (
         <div className="add-payment-container">
           <h4>Add Payment Details</h4>
           <div className="payment-fields-row">
