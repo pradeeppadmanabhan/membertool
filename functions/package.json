@@ -9,10 +9,10 @@
     "deploy": "firebase deploy --only functions",
     "logs": "firebase functions:log",
     "type": "module",
-    "test": "mocha"
+    "test": "node --test"
   },
   "engines": {
-    "node": "24.x"
+    "node": "24"
   },
   "main": "index.js",
   "dependencies": {

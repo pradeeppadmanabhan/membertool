@@ -19,6 +19,13 @@ const admin = require("firebase-admin");
 const express = require("express");
 const cors = require("cors");
 const Razorpay = require("razorpay");
+const {
+  createHonoraryMember,
+  requireHonoraryInviteDetails,
+} = require("./honoraryMembership");
+const { linkMemberToAuthenticatedUser } = require("./memberLinking");
+const { generateMemberID } = require("./memberIdGeneration");
+const { authorizeAdmin } = require("./adminAuthorization");
 
 // Load the appropriate .env file based on NODE_ENV
 const envFile =
@@ -27,19 +34,22 @@ const envFile =
     : ".env.development";
 dotenv.config({ path: envFile });
 
-const REACT_APP_DATABASE_URL = process.env.REACT_APP_DATABASE_URL;
+const databaseURL = process.env.REACT_APP_DATABASE_URL;
 
 if (admin.apps.length === 0) {
-  admin.initializeApp({
-    credential: admin.credential.applicationDefault(),
-    databaseURL: REACT_APP_DATABASE_URL,
-  });
+  if (databaseURL) {
+    admin.initializeApp({
+      credential: admin.credential.applicationDefault(),
+      databaseURL,
+    });
+  } else {
+    admin.initializeApp();
+  }
 }
 
 console.log("Environment:", process.env.NODE_ENV);
-console.log("Database URL:", process.env.REACT_APP_DATABASE_URL);
 
-const db = admin.database();
+const getDatabase = () => admin.database();
 const app = express();
 app.use(express.json());
 
@@ -80,15 +90,18 @@ app.options("*", (req, res) => {
 const RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID;
 const RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET;
 
-const razorpay = new Razorpay({
-  key_id: RAZORPAY_KEY_ID,
-  key_secret: RAZORPAY_KEY_SECRET,
-  headers: {
-    "X-Razorpay-Account": "your-account-id",
-  },
-});
-
-razorpay.log = console.log;
+const getRazorpay = () => {
+  if (!RAZORPAY_KEY_ID || !RAZORPAY_KEY_SECRET) {
+    throw new Error("Razorpay credentials are not configured");
+  }
+  return new Razorpay({
+    key_id: RAZORPAY_KEY_ID,
+    key_secret: RAZORPAY_KEY_SECRET,
+    headers: {
+      "X-Razorpay-Account": "your-account-id",
+    },
+  });
+};
 
 //Middleware for Firebase Authentication (used in protected routes)
 const authenticateUser = async (req, res, next) => {
@@ -100,10 +113,8 @@ const authenticateUser = async (req, res, next) => {
     }
 
     const idToken = authHeader.split("Bearer ")[1];
-    console.log("Received ID Token:", idToken);
 
     const decodedToken = await admin.auth().verifyIdToken(idToken);
-    console.log("Decoded Token:", decodedToken);
 
     if (!decodedToken) {
       console.log("Unauthorized");
@@ -111,12 +122,19 @@ const authenticateUser = async (req, res, next) => {
     }
 
     req.user = decodedToken; // Attach decoded user data to request
-    console.log("Authenticated user:", req.user);
     next();
   } catch (error) {
     console.error("Authentication error:", error);
     return res.status(403).json({ error: "Invalid or expired token" });
   }
+};
+
+const authorizeHonoraryProfileInvite = (req, res, next) => {
+  const { currentMembershipType, inviteDetails } = req.body || {};
+  if (currentMembershipType === "Honorary" && inviteDetails) {
+    return authorizeAdmin(req, res, next);
+  }
+  next();
 };
 
 // ✅ Route: Create Razorpay Order
@@ -135,7 +153,7 @@ app.post("/createRazorpayOrder", async (req, res) => {
       payment_capture: 1,
     };
 
-    const order = await razorpay.orders.create(options);
+    const order = await getRazorpay().orders.create(options);
     res.status(200).json(order);
   } catch (error) {
     console.error("Error creating order:", error);
@@ -144,45 +162,56 @@ app.post("/createRazorpayOrder", async (req, res) => {
 });
 
 // ✅ Route: Generate Member ID (Protected)
-app.post("/generateMemberID", authenticateUser, async (req, res) => {
+app.post(
+  "/generateMemberID",
+  authenticateUser,
+  authorizeHonoraryProfileInvite,
+  async (req, res) => {
+    try {
+      const { currentMembershipType, inviteDetails } = req.body || {};
+      if (!currentMembershipType) {
+        return res.status(400).json({ error: "Membership type is required" });
+      }
+
+      requireHonoraryInviteDetails(currentMembershipType, inviteDetails);
+      if (currentMembershipType === "Honorary") {
+        const result = await createHonoraryMember(getDatabase(), inviteDetails);
+        return res.status(result.created ? 201 : 200).json(result);
+      }
+
+      const memberId = await generateMemberID(
+        getDatabase(),
+        currentMembershipType,
+      );
+
+      console.log("Generated Member ID:", memberId);
+
+      res.set("Access-Control-Allow-Origin", "*");
+      res.set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+      res.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+
+      res.status(200).json({ memberId });
+    } catch (error) {
+      console.error("Error generating Member ID:", error);
+      res
+        .status(error.statusCode || 500)
+        .json({ error: error.message || "Internal Server Error" });
+    }
+  },
+);
+
+app.post("/linkExistingMember", authenticateUser, async (req, res) => {
   try {
-    const { currentMembershipType } = req.body;
-    if (!currentMembershipType) {
-      return res.status(400).json({ error: "Membership type is required" });
-    }
-
-    const prefix =
-      currentMembershipType === "Life"
-        ? "LM"
-        : currentMembershipType === "Honorary"
-          ? "HM"
-          : "AM";
-    const currentYear = new Date().getFullYear();
-
-    const result = await db
-      .ref(`counters/${prefix}`)
-      .transaction((currentValue) => {
-        return !currentValue || currentValue.year !== currentYear
-          ? { value: 1, year: currentYear }
-          : { value: currentValue.value + 1, year: currentYear };
-      });
-
-    if (!result.committed) {
-      return res.status(500).json({ error: "Failed to update the counter" });
-    }
-
-    const memberId = `${prefix}${currentYear}${String(result.snapshot.val().value).padStart(3, "0")}`;
-
-    console.log("Generated Member ID:", memberId);
-
-    res.set("Access-Control-Allow-Origin", "*");
-    res.set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
-    res.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
-
-    res.status(200).json({ memberId });
+    const result = await linkMemberToAuthenticatedUser(
+      getDatabase(),
+      req.user,
+    );
+    res.status(200).json(result);
   } catch (error) {
-    console.error("Error generating Member ID:", error);
-    res.status(500).json({ error: "Internal Server Error" });
+    console.error("Error linking member profile:", error);
+    res
+      .status(error.statusCode || 500)
+      .json({ error: error.message || "Failed to link member profile" });
   }
 });
 

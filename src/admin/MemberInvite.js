@@ -1,15 +1,18 @@
 // src/admin/components/HonoraryMemberInvite.js
-import React, { useState, useEffect } from "react";
+import React, { useContext, useState, useEffect } from "react";
 import sendEmail from "../utils/SendEmail";
 import { toast, ToastContainer } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
+import AuthContext from "../AuthContext";
 
 const MemberInvite = () => {
+  const { user } = useContext(AuthContext);
   const [name, setName] = useState(""); // State for the name input
   const [email, setEmail] = useState("");
   const [membershipType, setMembershipType] = useState("Annual"); // Defaulting to Annual
   const [message, setMessage] = useState("");
   const [errors, setErrors] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     let timeoutId;
@@ -46,9 +49,8 @@ const MemberInvite = () => {
     setMessage(""); // Also clear previous messages
   };
 
-  // 1. Construct the invitation link
-  //Local Testing Only //const invitationLink = `http://localhost:3000/new-application?initialMembershipType=${membershipType}`;
-  const invitationLink = `https://members.kmaindia.org/new-application?initialMembershipType=${membershipType}`;
+  const invitationLink = `${window.location.origin}/new-application?initialMembershipType=${membershipType}`;
+  const honoraryProfileLink = `${window.location.origin}/login`;
 
   const honoraryMemberInvite = `<!DOCTYPE html>
   <html>
@@ -71,10 +73,10 @@ const MemberInvite = () => {
       <li>... And a host of other benefits</li>
     </ul>
   
-    <p>Please <a href="${invitationLink}">click here</a> to accept the invitation and complete your membership application.</p>
+    <p>Your Honorary membership profile has been created. Please <a href="${honoraryProfileLink}">sign in</a> using this email address and complete the remaining details in your profile.</p>
   
-    <p>If the link above doesn't work, you can copy and paste the following URL into your browser:<br />
-    ${invitationLink}</p>
+    <p>If the link above doesn't work, copy and paste this URL into your browser:<br />
+    ${honoraryProfileLink}</p>
   
     <p>We believe that your presence as an Honorary Member will greatly enrich our association.</p>
 
@@ -178,9 +180,60 @@ const MemberInvite = () => {
       return;
     }
 
+    setIsSubmitting(true);
     try {
+      let honoraryMemberId;
+      let honoraryProfileCreated = false;
+      if (membershipType === "Honorary") {
+        if (!user) {
+          throw new Error("Please sign in again before sending this invite.");
+        }
+
+        const apiBase = process.env.REACT_APP_API_BASE;
+        if (!apiBase) {
+          throw new Error("The Honorary invite service is not configured.");
+        }
+
+        const idToken = await user.getIdToken();
+        const response = await fetch(`${apiBase}/api/generateMemberID`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            currentMembershipType: "Honorary",
+            inviteDetails: { name, email },
+          }),
+        });
+        const responseBody = await response.text();
+        let result;
+        try {
+          result = JSON.parse(responseBody);
+        } catch {
+          if (!response.ok) {
+            throw new Error(
+              `Honorary profile service returned HTTP ${response.status}${
+                response.statusText ? ` ${response.statusText}` : ""
+              }. Confirm the Firebase API function is deployed.`,
+            );
+          }
+          throw new Error(
+            "Honorary profile service returned an invalid response.",
+          );
+        }
+        if (!response.ok) {
+          throw new Error(result.error || "Failed to create Honorary profile.");
+        }
+        honoraryMemberId = result.memberId;
+        honoraryProfileCreated = result.created;
+      }
+
       // 2. Prepare email content
-      const subjectLine = `Invitation to Join KMA as ${membershipType === "Life" ? "a" : "an"} ${membershipType} Member`;
+      const subjectLine =
+        membershipType === "Honorary"
+          ? "Your KMA Honorary Membership Profile Has Been Created"
+          : `Invitation to Join KMA as ${membershipType === "Life" ? "a" : "an"} ${membershipType} Member`;
       let emailMessage;
       switch (membershipType) {
         case "Honorary":
@@ -210,19 +263,31 @@ const MemberInvite = () => {
       const success = await sendEmail(emailData);
 
       if (success) {
-        console.log("Invitation sent successfully!", success);
         toast.success("Invitation sent successfully!");
-        setMessage("Invitation sent successfully!");
+        setMessage(
+          membershipType === "Honorary"
+            ? `Honorary profile ${honoraryMemberId} ${
+                honoraryProfileCreated ? "created" : "already exists"
+              }; invitation sent.`
+            : "Invitation sent successfully!",
+        );
         setName(""); // Clear the name input field
         setEmail(""); // Clear the email input field
       } else {
-        setMessage("Failed to send invitation. Please try again.");
-        toast.error("Failed to send invitation. Please try again.");
+        const failureMessage =
+          membershipType === "Honorary"
+            ? `Honorary profile ${honoraryMemberId} is saved, but the email could not be sent. Submit again to resend without creating a duplicate.`
+            : "Failed to send invitation. Please try again.";
+        setMessage(failureMessage);
+        toast.error(failureMessage);
       }
     } catch (error) {
       console.error("Error sending invitation:", error);
-      setMessage("An error occurred. Please try again later.");
-      toast.error("An error occurred. Please try again later.");
+      const errorMessage = error.message || "An error occurred. Please try again later.";
+      setMessage(errorMessage);
+      toast.error(errorMessage);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -265,12 +330,19 @@ const MemberInvite = () => {
           </select>
         </div>
         <br />
-        <button type="submit">Send Invitation</button>
+        <button type="submit" disabled={isSubmitting}>
+          {isSubmitting ? "Sending..." : "Send Invitation"}
+        </button>
       </form>
       {message && (
         <div
           className={`message-container ${
-            message.includes("Error") ? "error" : "success"
+            typeof message === "string" &&
+            /failed|error|could not|not configured|already associated|invalid|required/i.test(
+              message,
+            )
+              ? "error"
+              : "success"
           }`}
         >
           <p>{message}</p>

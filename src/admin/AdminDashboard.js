@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { getDatabase, ref, get } from "firebase/database";
+import { getDatabase, ref, onValue } from "firebase/database";
 import "bootstrap/dist/css/bootstrap.min.css";
 import * as XLSX from "xlsx";
 import { normalizeUsers, categorizeUsers } from "../utils/MemberStatsUtils";
@@ -15,27 +15,23 @@ const AdminDashboard = () => {
   const [selectedCategory, setSelectedCategory] = useState(null);
 
   useEffect(() => {
-    const fetchData = async () => {
-      setLoading(true);
-      try {
-        const database = getDatabase();
-        const usersRef = ref(database, "users");
-        const usersSnapshot = await get(usersRef);
-        const fetchedUsers = usersSnapshot.val();
-
-        if (fetchedUsers) {
-          const usersArray = Object.values(fetchedUsers);
-          const normalized = normalizeUsers(usersArray);
-          setUsers(normalized);
-        }
+    setLoading(true);
+    const usersRef = ref(getDatabase(), "users");
+    const unsubscribe = onValue(
+      usersRef,
+      (snapshot) => {
+        const fetchedUsers = snapshot.val();
+        const usersArray = fetchedUsers ? Object.values(fetchedUsers) : [];
+        setUsers(normalizeUsers(usersArray));
         setLoading(false);
-      } catch (error) {
+      },
+      (error) => {
         console.error("Error fetching user data:", error);
         setLoading(false);
-      }
-    };
+      },
+    );
 
-    fetchData();
+    return unsubscribe;
   }, []);
 
   useEffect(() => {
