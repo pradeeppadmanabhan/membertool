@@ -533,10 +533,6 @@ button:active {
   flex-direction: column;
 }
 
-.profile-completion-modal {
-  max-width: 560px;
-}
-
 .modal-header-custom {
   display: flex;
   justify-content: space-between;

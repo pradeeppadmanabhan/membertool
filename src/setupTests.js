@@ -2,9 +2,4 @@
 // allows you to do things like:
 // expect(element).toHaveTextContent(/react/i)
 // learn more: https://github.com/testing-library/jest-dom
-const { TextDecoder, TextEncoder } = require("util");
-
-global.TextDecoder = TextDecoder;
-global.TextEncoder = TextEncoder;
-
-require("@testing-library/jest-dom");
+import '@testing-library/jest-dom';

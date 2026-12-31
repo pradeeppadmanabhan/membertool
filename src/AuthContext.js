@@ -18,12 +18,12 @@ import {
   ref,
   get,
   update,
+  runTransaction,
 } from "firebase/database";
 import { app } from "./firebase";
 import { useNavigate } from "react-router-dom";
 import { getUidRef, getEmailRef } from "./utils/firebaseUtils";
 import { logToCloud } from "./utils/CloudLogUtils";
-import { hasRequiredProfileDetails } from "./utils/profileCompletion";
 
 const auth = getAuth(app);
 export { auth };
@@ -44,8 +44,6 @@ export const AuthProvider = ({ children }) => {
   const [isAdmin, setIsAdmin] = useState(false);
   const [authError, setAuthError] = useState(null);
   const [isNewUser, setIsNewUser] = useState(false); // Replace useRef with useState
-  const [showProfileCompletionPrompt, setShowProfileCompletionPrompt] =
-    useState(false);
   const navigate = useNavigate();
   const hasRedirected = useRef(false);
   const hasCheckedUser = useRef(false);
@@ -94,7 +92,6 @@ export const AuthProvider = ({ children }) => {
       localStorage.removeItem("redirectUrl");
       setMemberID(null);
       setUserData(null);
-      setShowProfileCompletionPrompt(false);
 
       const result = await signInWithPopup(auth, googleProvider);
       const signedInUser = result.user;
@@ -124,11 +121,9 @@ export const AuthProvider = ({ children }) => {
       const userRef = ref(db, `users/${memberID}`);
       const userSnapshot = await get(userRef);
       if (userSnapshot.exists()) {
-        const profileData = userSnapshot.val();
-        setUserData(profileData);
+        setUserData(userSnapshot.val(), memberID);
         setIsLoading(false);
         hasCheckedUser.current = true;
-        return profileData;
       } else {
         console.error("EUNM: No user data found for memberID:", memberID);
         setUserData(null);
@@ -158,9 +153,6 @@ export const AuthProvider = ({ children }) => {
     //Normal Functionality
     async (signedInUser) => {
       if (!signedInUser) return null;
-      if (!signedInUser.email) {
-        throw new Error("The authenticated account does not have an email address.");
-      }
 
       const uidRef = getUidRef(signedInUser.uid, db);
       const emailRef = getEmailRef(signedInUser.email, db);
@@ -184,10 +176,7 @@ export const AuthProvider = ({ children }) => {
           localStorage.setItem("memberID", memberID);
           setMemberID(memberID);
           setIsNewUser(false);
-          const profileData = await loadUserData(memberID);
-          setShowProfileCompletionPrompt(
-            !hasRequiredProfileDetails(profileData),
-          );
+          await loadUserData(memberID);
           return memberID;
         } else {
           console.log(
@@ -202,55 +191,21 @@ export const AuthProvider = ({ children }) => {
           const existingMemberID = emailSnapshot.val();
           console.log("Existing user found by email: ", existingMemberID);
 
-          const apiBase = process.env.REACT_APP_API_BASE;
-          if (!apiBase) {
-            throw new Error("The member linking service is not configured.");
-          }
+          //Store UID in users/{memberID}
+          await update(ref(db, `users/${existingMemberID}`), {
+            uid: signedInUser.uid,
+          });
 
-          const idToken = await signedInUser.getIdToken();
-          const linkResponse = await fetch(
-            `${apiBase}/api/linkExistingMember`,
-            {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                Authorization: `Bearer ${idToken}`,
-              },
-              body: JSON.stringify({}),
-            },
+          //Store UID mapping for future logins
+          await runTransaction(uidRef, (currentData) =>
+            currentData === null ? existingMemberID : undefined
           );
-          const responseText = await linkResponse.text();
-          let linkResult;
-          try {
-            linkResult = JSON.parse(responseText);
-          } catch {
-            if (!linkResponse.ok) {
-              throw new Error(
-                `Member linking service returned HTTP ${linkResponse.status}.`,
-              );
-            }
-            throw new Error("Member linking service returned an invalid response.");
-          }
-          if (!linkResponse.ok) {
-            throw new Error(
-              linkResult.error || "Failed to link the member profile.",
-            );
-          }
-          if (linkResult.memberId !== existingMemberID) {
-            throw new Error(
-              "The member linking service returned a different profile.",
-            );
-          }
-
           localStorage.setItem("memberID", existingMemberID);
           setMemberID(existingMemberID);
           setIsNewUser(false);
 
           //Load user data
-          const linkedProfile = await loadUserData(existingMemberID);
-          setShowProfileCompletionPrompt(
-            !hasRequiredProfileDetails(linkedProfile),
-          );
+          await loadUserData(existingMemberID);
           return existingMemberID;
         } else {
           console.log("No user found by email :", signedInUser.email);
@@ -293,7 +248,6 @@ export const AuthProvider = ({ children }) => {
       setMemberID(null);
       setUserData(null);
       setIsNewUser(true);
-      setShowProfileCompletionPrompt(false);
       setAuthError(null);
       // Redirect to login page
       navigate("/login");
@@ -301,9 +255,6 @@ export const AuthProvider = ({ children }) => {
       console.error("Error signing out:", error);
     }
   };
-
-  const dismissProfileCompletionPrompt = () =>
-    setShowProfileCompletionPrompt(false);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
@@ -333,14 +284,8 @@ export const AuthProvider = ({ children }) => {
           console.log("New user detected, proceeding without MemberID...");
           setIsLoading(false);
 
-          const requestedMembershipType = localStorage.getItem(
-            "initialMembershipType",
-          );
           const initialMembershipType =
-            requestedMembershipType === "Life" ? "Life" : "Annual";
-          if (requestedMembershipType === "Honorary") {
-            localStorage.removeItem("initialMembershipType");
-          }
+            localStorage.getItem("initialMembershipType") || "Annual";
           redirectUrl = `/new-application?initialMembershipType=${initialMembershipType}`; // Redirect new users to the application form
           console.log("Redirecting new user to:", redirectUrl);
           navigate(redirectUrl);
@@ -385,8 +330,6 @@ export const AuthProvider = ({ children }) => {
         memberID,
         authError,
         isNewUser,
-        showProfileCompletionPrompt,
-        dismissProfileCompletionPrompt,
         signInWithGoogle,
         logout,
         generateMemberID,
